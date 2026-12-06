@@ -54,7 +54,7 @@
 - [[#completion][Completion]]
   - [[#corfu][Corfu]]
   - [[#cape][Cape]]
-  - [[#orderless][Orderless]]
+  - [[#orderless-and-hotfuzz][Orderless and hotfuzz]]
   - [[#vertico-and-marginalia][Vertico and Marginalia]]
   - [[#consult][Consult]]
   - [[#embark][Embark]]
@@ -381,7 +381,8 @@ savehist).
     (isearch-lazy-count t)                 ;; Show (3/17) match counter
     (lazy-count-prefix-format "(%s/%s) ")
     (isearch-allow-motion t)               ;; M-< / M-> / C-v / M-v jump between matches instead of exiting
-    (isearch-allow-scroll t)               ;; Scrolling doesn't end the search
+    (isearch-allow-scroll 'unlimited)      ;; Scrolling doesn't end the search, and may scroll the
+                                           ;; match out of view (t snaps the window back to it)
     (isearch-repeat-on-direction-change t) ;; C-r right after C-s goes to the previous match immediately
     (isearch-wrap-pause 'no-ding)          ;; Wrap around silently instead of failing first
     :bind (:map isearch-mode-map
@@ -638,6 +639,12 @@ Replace the default modeline with a prettier more useful.
     :custom
     (doom-modeline-height 25)     ;; Sets modeline height
     (doom-modeline-bar-width 5))  ;; Sets right bar width
+
+  ;; Emacs replaces the line number with "??" when the lines around point
+  ;; average more than this many characters, to keep line counting cheap.
+  ;; The default of 200 trips on any prose file where a paragraph is one
+  ;; line (markdown, org), so raise it well past real-world paragraphs.
+  (setq line-number-display-limit-width 10000)
 #+end_src
 
 ** Nerd Icons
@@ -754,6 +761,10 @@ cache to invalidate), and consult supplies the preview-rich finders.
     ;; roots of their own, so Eglot and project commands scope correctly.
     (project-vc-extra-root-markers '("mix.exs" "package.json" "pyproject.toml"
                                      "go.mod" "Cargo.toml"))
+    ;; C-x p g (`project-find-regexp') and the xref references commands shell
+    ;; out through this; the default is plain grep. Use ripgrep when it is
+    ;; installed, grep otherwise.
+    (xref-search-program (if (executable-find "rg") 'ripgrep 'grep))
     :config
     ;; Reuse project.el's own `project-prefix-map' (the full native C-x p menu:
     ;; find-regexp, query-replace, shell, eshell, vc-dir, ...) rather than
@@ -761,6 +772,12 @@ cache to invalidate), and consult supplies the preview-rich finders.
     ;; f/b and add a terminal on m; everything else stays on the native C-x p.
     (keymap-set project-prefix-map "f" #'consult-project-extra-find)
     (keymap-set project-prefix-map "b" #'consult-project-buffer)
+    ;; The upstream docstring ("Create an endpoint for accessing different
+    ;; project sources") is what C-x p C-h and C-h k show. Say what it does.
+    (put 'consult-project-extra-find 'function-documentation
+         "Find a file, buffer or known project in the current project, with preview.")
+    (put 'consult-project-extra-find-other-window 'function-documentation
+         "Like `consult-project-extra-find', but open the result in another window.")
     (keymap-set project-prefix-map "m" #'ghostel-project)
     ;; `project-switch-project' only sets `project-current-directory-override'
     ;; buffer-locally, but consult computes the candidate list lazily inside
@@ -1835,17 +1852,34 @@ Read the [[https://github.com/minad/cape#configuration][configuration section]] 
                  (cape-capf-super #'cape-dabbrev #'cape-keyword #'yasnippet-capf)))
 #+end_src
 
-** Orderless
-Completion style that divides the pattern into space-separated components, and matches candidates that match all of the components in any order.
-Recomended for packages like vertico, corfu.
+** Orderless and hotfuzz
+Two completion styles, tried in order; the first one that matches anything wins:
+
+- =hotfuzz= is fzf-style matching: the input is a subsequence of the candidate
+  (=medgro= finds =medical_group.py=, so does the typo =medcal=), and matches
+  are *ranked* by how well they fit, with bonuses for word, path and camelCase
+  boundaries. That ranking is what puts =medical_group.py= above the longer
+  files that contain it. It survives commands that disable sorting, such as
+  =C-x p f=, because the style itself returns candidates in score order.
+- =orderless= takes over when the input has a space, since no candidate
+  contains one: each space-separated word must match, in any order
+  (=group medical=). No ranking; candidates keep their original order.
+
+So: one word, fuzzy and ranked; several words, strict and any order.
+
+File-name completion (=C-x C-f=, =consult-fd=) keeps =basic= and
+=partial-completion= first so =~/d/e/TAB= style path expansion still works,
+and only falls back to fuzzy matching within the current directory.
 #+begin_src emacs-lisp
+  (use-package hotfuzz)
+
   (use-package orderless
     :custom
-    (completion-styles '(orderless basic))
+    (completion-styles '(hotfuzz orderless basic))
     ;; Without this, Emacs's built-in per-category defaults (buffer, unicode-name,
-    ;; ...) take precedence over completion-styles and bypass orderless there.
+    ;; ...) take precedence over completion-styles and bypass the styles above.
     (completion-category-defaults nil)
-    (completion-category-overrides '((file (styles basic partial-completion)))))
+    (completion-category-overrides '((file (styles basic partial-completion hotfuzz)))))
 #+end_src
 
 ** Vertico and Marginalia

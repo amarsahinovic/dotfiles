@@ -194,7 +194,8 @@
   (isearch-lazy-count t)                 ;; Show (3/17) match counter
   (lazy-count-prefix-format "(%s/%s) ")
   (isearch-allow-motion t)               ;; M-< / M-> / C-v / M-v jump between matches instead of exiting
-  (isearch-allow-scroll t)               ;; Scrolling doesn't end the search
+  (isearch-allow-scroll 'unlimited)      ;; Scrolling doesn't end the search, and may scroll the
+                                         ;; match out of view (t snaps the window back to it)
   (isearch-repeat-on-direction-change t) ;; C-r right after C-s goes to the previous match immediately
   (isearch-wrap-pause 'no-ding)          ;; Wrap around silently instead of failing first
   :bind (:map isearch-mode-map
@@ -363,6 +364,12 @@
   (doom-modeline-height 25)     ;; Sets modeline height
   (doom-modeline-bar-width 5))  ;; Sets right bar width
 
+;; Emacs replaces the line number with "??" when the lines around point
+;; average more than this many characters, to keep line counting cheap.
+;; The default of 200 trips on any prose file where a paragraph is one
+;; line (markdown, org), so raise it well past real-world paragraphs.
+(setq line-number-display-limit-width 10000)
+
 (use-package nerd-icons)
 
 ;; nerd-icons in Dired come from dirvish's `nerd-icons' attribute, so no
@@ -436,6 +443,10 @@
   ;; roots of their own, so Eglot and project commands scope correctly.
   (project-vc-extra-root-markers '("mix.exs" "package.json" "pyproject.toml"
                                    "go.mod" "Cargo.toml"))
+  ;; C-x p g (`project-find-regexp') and the xref references commands shell
+  ;; out through this; the default is plain grep. Use ripgrep when it is
+  ;; installed, grep otherwise.
+  (xref-search-program (if (executable-find "rg") 'ripgrep 'grep))
   :config
   ;; Reuse project.el's own `project-prefix-map' (the full native C-x p menu:
   ;; find-regexp, query-replace, shell, eshell, vc-dir, ...) rather than
@@ -443,6 +454,12 @@
   ;; f/b and add a terminal on m; everything else stays on the native C-x p.
   (keymap-set project-prefix-map "f" #'consult-project-extra-find)
   (keymap-set project-prefix-map "b" #'consult-project-buffer)
+  ;; The upstream docstring ("Create an endpoint for accessing different
+  ;; project sources") is what C-x p C-h and C-h k show. Say what it does.
+  (put 'consult-project-extra-find 'function-documentation
+       "Find a file, buffer or known project in the current project, with preview.")
+  (put 'consult-project-extra-find-other-window 'function-documentation
+       "Like `consult-project-extra-find', but open the result in another window.")
   (keymap-set project-prefix-map "m" #'ghostel-project)
   ;; `project-switch-project' only sets `project-current-directory-override'
   ;; buffer-locally, but consult computes the candidate list lazily inside
@@ -1236,13 +1253,15 @@ nov's own commands so they cross chapter boundaries."
   (add-to-list 'completion-at-point-functions
                (cape-capf-super #'cape-dabbrev #'cape-keyword #'yasnippet-capf)))
 
+(use-package hotfuzz)
+
 (use-package orderless
   :custom
-  (completion-styles '(orderless basic))
+  (completion-styles '(hotfuzz orderless basic))
   ;; Without this, Emacs's built-in per-category defaults (buffer, unicode-name,
-  ;; ...) take precedence over completion-styles and bypass orderless there.
+  ;; ...) take precedence over completion-styles and bypass the styles above.
   (completion-category-defaults nil)
-  (completion-category-overrides '((file (styles basic partial-completion)))))
+  (completion-category-overrides '((file (styles basic partial-completion hotfuzz)))))
 
 (use-package vertico
   :init
