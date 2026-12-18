@@ -72,6 +72,8 @@
   (global-auto-revert-mode t) ;; Automatically reload file and show changes if the file has changed
   (auto-revert-avoid-polling t)  ;; Use inotify file notifications instead of polling every 5s
   (auto-revert-check-vc-info t)  ;; Keep the modeline branch name honest after external git ops
+  (global-auto-revert-non-file-buffers t) ;; Dired listings refresh when the directory changes too
+  (use-dialog-box nil)           ;; Mouse-triggered commands prompt in the minibuffer, not a GTK popup
   (context-menu-mode t)          ;; Right-click opens a proper context menu
 
   (recentf-mode t)            ;; Enable recent file mode (needed by consult-recent-file)
@@ -103,6 +105,12 @@
   (minibuffer-depth-indicate-mode t)        ;; ...and show [2] so nesting is visible
   (read-file-name-completion-ignore-case t) ;; Case-insensitive file prompts
   (read-buffer-completion-ignore-case t)    ;; Case-insensitive buffer prompts
+
+  ;; Undo history is trimmed at GC once it passes these; the stock 160KB
+  ;; throws away most of the tree vundo (C-c u) could otherwise show.
+  (undo-limit (* 64 1024 1024))         ;; 64MB  (default 160KB)
+  (undo-strong-limit (* 96 1024 1024))  ;; 96MB  (default 240KB)
+  (undo-outer-limit (* 960 1024 1024))  ;; 960MB (default 24MB)
 
   (kill-do-not-save-duplicates t)    ;; Don't clutter the kill ring with repeats
   (save-interprogram-paste-before-kill t) ;; Push the system clipboard onto the kill ring before a kill overwrites it
@@ -198,6 +206,7 @@
                                          ;; match out of view (t snaps the window back to it)
   (isearch-repeat-on-direction-change t) ;; C-r right after C-s goes to the previous match immediately
   (isearch-wrap-pause 'no-ding)          ;; Wrap around silently instead of failing first
+  (search-whitespace-regexp ".*?")       ;; A space matches anything on the line: "foo bar" finds foo_baz_bar
   :bind (:map isearch-mode-map
               ("C-." . isearch-forward-thing-at-point))) ;; Search for the thing under point
 
@@ -381,7 +390,18 @@
 (use-package pulsar
   :init (pulsar-global-mode 1)
   :custom
-  (pulsar-pulse-on-window-change t))
+  (pulsar-pulse-on-window-change t)
+  :config
+  (dolist (cmd '(flymake-goto-next-error flymake-goto-prev-error
+                 diff-hl-next-hunk diff-hl-previous-hunk))
+    (add-to-list 'pulsar-pulse-functions cmd))
+  ;; Jumping from a *compilation* / grep buffer (RET, mouse) as well as M-g n/p.
+  (add-hook 'next-error-hook #'pulsar-pulse-line)
+  ;; Every consult jump (consult-line, -ripgrep, -imenu, xref, ...). Added
+  ;; only once consult is loaded: an earlier add-hook would bind the
+  ;; variable and its default `recenter' would never be installed.
+  (with-eval-after-load 'consult
+    (add-hook 'consult-after-jump-hook #'pulsar-pulse-line)))
 
 (use-package spacious-padding
   :init (spacious-padding-mode 1))
@@ -523,9 +543,9 @@
 (defun start/eglot-capf ()
   "Rebuild `completion-at-point-functions' after Eglot takes over."
   (setq-local completion-at-point-functions
-              (list (cape-capf-super #'eglot-completion-at-point
+              (list #'cape-file
+                    (cape-capf-super #'eglot-completion-at-point
                                      #'yasnippet-capf)
-                    #'cape-file
                     #'cape-dabbrev)))
 
 (add-hook 'eglot-managed-mode-hook #'start/eglot-capf)
@@ -546,7 +566,7 @@
   (eldoc-box-max-pixel-height 300))
 
 (use-package hl-todo
-  :hook (prog-mode . hl-todo-mode))
+  :hook ((prog-mode yaml-ts-mode conf-mode) . hl-todo-mode))
 
 (use-package devdocs
   :bind ("C-h D" . devdocs-lookup))
@@ -987,6 +1007,9 @@ Tokens: %f current file, %t test name at point, %l line, %d project root.")
   :ensure nil  ;; Built-in (magit may install a newer copy; same feature name)
   :bind ("C-c r" . start/run-menu)
   :config
+  ;; Escape backs out one level of any transient (this menu, magit's),
+  ;; like it quits prompts everywhere else. Stock is C-g / ESC ESC ESC.
+  (keymap-set transient-map "<escape>" #'transient-quit-one)
   (transient-define-prefix start/run-menu ()
     "Run or test the current file / project."
     [["Run"
@@ -1212,13 +1235,18 @@ nov's own commands so they cross chapter boundaries."
   ;; Open the status buffer full-frame, and restore the previous window
   ;; layout when you bury it (q).
   (magit-display-buffer-function #'magit-display-buffer-fullframe-status-v1)
-  (magit-bury-buffer-function #'magit-restore-window-configuration))
+  (magit-bury-buffer-function #'magit-restore-window-configuration)
+  (magit-diff-refine-hunk 'all)   ;; Word-level highlighting inside every visible hunk
+  (magit-format-file-function #'magit-format-file-nerd-icons)) ;; File-type icons in status/diff
 
 (use-package diff-hl
   :hook ((dired-mode         . diff-hl-dired-mode-unless-remote)
          (magit-pre-refresh  . diff-hl-magit-pre-refresh)
          (magit-post-refresh . diff-hl-magit-post-refresh))
-  :init (global-diff-hl-mode))
+  :init (global-diff-hl-mode)
+  :config
+  ;; Update the gutter as you type instead of only on save.
+  (diff-hl-flydiff-mode 1))
 
 (use-package corfu
   :custom
@@ -1241,17 +1269,20 @@ nov's own commands so they cross chapter boundaries."
 
 (use-package cape
   :after corfu
-  :init
-  ;; Fallbacks, tried in reverse order of addition (file last).
-  (add-to-list 'completion-at-point-functions #'cape-file)
-  (add-to-list 'completion-at-point-functions #'cape-elisp-block)
   :config
   ;; Capfs are exclusive: the first one with candidates wins, so a bare
   ;; cape-dabbrev would shadow keyword/snippet completion in most buffers.
   ;; Merge the three prog-buffer sources into one candidate list instead.
   ;; (Eglot buffers replace this stack entirely; see the Eglot section.)
   (add-to-list 'completion-at-point-functions
-               (cape-capf-super #'cape-dabbrev #'cape-keyword #'yasnippet-capf)))
+               (cape-capf-super #'cape-dabbrev #'cape-keyword #'yasnippet-capf))
+  ;; Added after the merged capf so they end up *before* it. Both are
+  ;; narrow -- cape-elisp-block only answers inside an elisp src block,
+  ;; cape-file only when the text at point contains a `/' and its directory
+  ;; exists -- so they pass everything else through. Behind the merged capf
+  ;; they would never get a turn, since dabbrev nearly always has candidates.
+  (add-to-list 'completion-at-point-functions #'cape-elisp-block)
+  (add-to-list 'completion-at-point-functions #'cape-file))
 
 (use-package hotfuzz)
 
