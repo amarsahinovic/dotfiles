@@ -176,6 +176,9 @@
   ;; Move customization variables to a separate file so init.el stays clean.
   (setq custom-file (locate-user-emacs-file "custom-vars.el"))
   (load custom-file 'noerror 'nomessage)
+  ;; `C-x r j i' jumps to this config. A file register is the stock way to
+  ;; keep a file one chord away without spending a binding on it.
+  (set-register ?i (cons 'file (locate-user-emacs-file "init.org")))
   ;; Zoom uses the stock keys: `C-x C-+' / `C-x C--' then keep pressing
   ;; + / - (0 resets), or Ctrl + mouse wheel. `C--' stays `negative-argument'.
   :bind ([escape] . start/escape-quit)) ;; Escape quits prompts without touching windows
@@ -333,6 +336,7 @@
   (general-define-key
    "C-x b" '(consult-buffer :wk "Switch buffer")  ;; Replace default switch-to-buffer
    "C-x 4 b" '(consult-buffer-other-window :wk "Switch buffer other window")
+   "C-x r b" '(consult-bookmark :wk "Jump to bookmark")  ;; Replace bookmark-jump, with preview
    "M-y" '(consult-yank-from-kill-ring :wk "Yank from kill ring")))  ;; Better than yank-pop
 
 ;; Protesilaos' ef-themes: a family of legible light/dark themes. ef-owl is
@@ -533,12 +537,16 @@
                                       :diagnosticMode "openFilesOnly"
                                       :autoImportCompletions t
                                       :useLibraryCodeForTypes t))))
-  ;; Elixir: expert (next-gen) with lexical fallback. Linux-only binary name.
-  (when (eq system-type 'gnu/linux)
-    (setf (alist-get '(elixir-ts-mode elixir-mode heex-ts-mode)
-                     eglot-server-programs nil nil #'equal)
-          (eglot-alternatives
-           '(("expert_linux_amd64" "--stdio") ("start_lexical.sh"))))))
+  ;; Elixir: expert, installed and updated by mise (`mise use -g expert',
+  ;; then `mise up'), which names the binary plain `expert' on every OS.
+  ;; A hand-downloaded release binary and lexical remain as fallbacks; the
+  ;; first one found on PATH wins.
+  (setf (alist-get '(elixir-ts-mode elixir-mode heex-ts-mode)
+                   eglot-server-programs nil nil #'equal)
+        (eglot-alternatives
+         '(("expert" "--stdio")
+           ("expert_linux_amd64" "--stdio")
+           ("start_lexical.sh")))))
 
 (defun start/eglot-capf ()
   "Rebuild `completion-at-point-functions' after Eglot takes over."
@@ -801,6 +809,8 @@ drops overlay strings anchored inside invisible text."
             (lambda ()
               (when (and (display-graphic-p) (executable-find "mmdc"))
                 (start/markdown-mermaid-mode 1))))
+
+(add-to-list 'auto-mode-alist '("/\\.env\\(?:\\.[^/]*\\)?\\'" . conf-unix-mode))
 
 (add-hook 'elixir-ts-mode-hook
           (lambda ()
@@ -1360,7 +1370,18 @@ nov's own commands so they cross chapter boundaries."
          ("C-," . embark-dwim)
          ("C-h B" . embark-bindings))
   :init
-  (setq prefix-help-command #'embark-prefix-help-command))
+  (setq prefix-help-command #'embark-prefix-help-command)
+  :config
+  ;; The eldoc-box hover popup floats over the bottom of the frame, which is
+  ;; exactly where Embark lists its actions. Hide it when acting, and cancel
+  ;; a doc lookup that is still pending so it can't pop up half a second
+  ;; into the menu. Eldoc re-arms itself on the next command, so the popup
+  ;; is back as soon as point moves.
+  (define-advice embark-act (:before (&rest _) start/hide-eldoc-box)
+    (when (bound-and-true-p eldoc-timer)
+      (cancel-timer eldoc-timer))
+    (when (fboundp 'eldoc-box-quit-frame)
+      (eldoc-box-quit-frame))))
 
 (use-package embark-consult
   :pin melpa  ;; Keep in lockstep with embark
